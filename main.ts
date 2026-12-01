@@ -35,7 +35,8 @@
 // 480 bars (8h); there is no take-profit, so a real trend day is ridden to
 // the max-hold or the end. If no trade has been decided by bar 1100 a
 // shallower dip (0.25% under the 60-bar high) buys 34% of cash, and from
-// bar 1350 a flat 34% buy guarantees the at-least-one-trade guardrail.
+// bar 1350 a flat 34% buy fires whenever no buy has filled yet, so the
+// at-least-one-trade guardrail holds even if an earlier buy met a gap.
 // Across the six validation windows this leg made +$15.04 mean net PnL
 // (worst window -$2.18, five of six positive, max drawdown at most 3.7%);
 // on this competition's dev window it makes +$26.60 on its own. A sell the
@@ -118,6 +119,7 @@ let entryClose = 0;
 let entrySeq = -1;
 let peak = 0;
 let tradesDecided = 0;
+let buysFilled = 0; // filled buys seen in batch.fills; the guardrail counts fills, not decisions
 let sellPending = false;
 
 function devOrders(state: BarsState): (BuyInput | SellInput)[] {
@@ -144,6 +146,9 @@ function devOrders(state: BarsState): (BuyInput | SellInput)[] {
 }
 
 function raceOrders(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
+  for (const f of batch.fills) {
+    if (f.side === 'buy' && f.status === 'filled') buysFilled += 1;
+  }
   const bar = batch.bars.find((b) => b.symbol === SYMBOL);
   const held = state.positions.get(SYMBOL);
   if (bar === undefined) {
@@ -193,7 +198,9 @@ function raceOrders(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
   };
 
   if (seq > LAST_ENTRY_SEQ || closes.length <= DIP_BARS) {
-    if (tradesDecided === 0 && seq >= FALLBACK_SEQ && closes.length > MOM_BARS) return buy(FALLBACK_FRAC);
+    // The guardrail counts filled trades: if every buy so far was refused
+    // (a gap at its fill open), the fallback must still fire.
+    if (buysFilled === 0 && seq >= FALLBACK_SEQ && closes.length > MOM_BARS) return buy(FALLBACK_FRAC);
     return [];
   }
   const momentum = close * 10000 >= closes[closes.length - 1 - MOM_BARS]! * (10000 + MOM_BPS);
@@ -206,7 +213,7 @@ function raceOrders(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
     dip = close * 10000 <= mx * (10000 - DIP_BPS) && close > closes[closes.length - 1 - DIP_TURN_BARS]!;
   }
   if (momentum || dip) return buy(100n);
-  if (tradesDecided === 0 && seq >= FALLBACK_DIP_SEQ) {
+  if (buysFilled === 0 && tradesDecided === 0 && seq >= FALLBACK_DIP_SEQ) {
     let mx60 = 0;
     for (let i = closes.length - 60; i < closes.length; i++) {
       if (closes[i]! > mx60) mx60 = closes[i]!;
